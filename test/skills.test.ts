@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { discoverSkills, installSkills, resolveSkill } from '../src/skills.js';
+import { discoverSkills, installSkills, resolveSkill } from '../src/skills.ts';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tastetest-skills-'));
 test.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -12,7 +12,7 @@ const cwd = path.join(root, 'project');
 const claudeDir = path.join(root, 'config');
 const opts = { cwd, claudeDir };
 
-function skill(...parts) {
+function skill(...parts: string[]) {
   const dir = path.join(root, ...parts);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: ${path.basename(dir)}\ndescription: test\n---\n`);

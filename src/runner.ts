@@ -1,21 +1,81 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
-import { saveRun, transcriptPath, workspaceDir } from './store.js';
-import { folderName } from './skills.js';
+import { spawn, type ChildProcess } from 'node:child_process';
+import type { RunListener, Thinking, Usage } from './progress.ts';
+import { isErrno, messageOf, saveRun, transcriptPath, workspaceDir, type Key, type Run, type Variant } from './store.ts';
+import { folderName } from './skills.ts';
+
+export interface ClaudeFlags {
+  model?: string | null;
+  effort?: string | null;
+  allowBash?: boolean;
+  /** null = no cap. */
+  maxBudgetUsd?: number | null;
+  showThinking?: boolean;
+}
+
+export interface RunOptions extends ClaudeFlags, Partial<RunListener> {
+  /** null = no limit. */
+  timeoutMs?: number | null;
+  signal?: AbortSignal;
+  forceSkills?: boolean;
+}
+
+// The parts of Claude Code's stream-json output used here. Its shape is not under our control,
+// so every field is optional.
+interface ToolInput {
+  file_path?: string;
+  skill?: string;
+}
+interface ContentBlock {
+  type?: string;
+  id?: string;
+  name?: string;
+  input?: ToolInput;
+  tool_use_id?: string;
+  is_error?: boolean;
+}
+interface TokenUsage {
+  input_tokens?: number;
+  cache_creation_input_tokens?: number;
+  cache_read_input_tokens?: number;
+  output_tokens?: number;
+}
+interface StreamEvent {
+  type?: string;
+  message?: { usage?: TokenUsage };
+  content_block?: ContentBlock;
+  delta?: { text?: string; partial_json?: string; thinking?: string; estimated_tokens?: number | null };
+  usage?: TokenUsage;
+}
+interface StreamMessage {
+  type?: string;
+  subtype?: string;
+  event?: StreamEvent;
+  message?: { content?: ContentBlock[] | string };
+  model?: string;
+  skills?: string[];
+  is_error?: boolean;
+  result?: string;
+  errors?: string[];
+  total_cost_usd?: number;
+  duration_ms?: number;
+  num_turns?: number;
+  usage?: TokenUsage;
+}
 
 const TOOLS = ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Skill'];
 
-const forceLine = (names) => `
+const forceLine = (names: string[]) => `
 Before anything else, open ${names.length > 1 ? 'each of these skills' : 'this skill'} with the Skill tool, then follow ${names.length > 1 ? 'them' : 'it'} while building: ${names.join(', ')}`;
 
-const wrapPrompt = (prompt, forced = []) => `Build the website described below as a static site in the current directory.
+const wrapPrompt = (prompt: string, forced: string[] = []) => `Build the website described below as a static site in the current directory.
 Put index.html at the root. It must work when opened directly in a browser, with no build step.
 Nobody is available to answer questions, so make reasonable choices and finish the site.${forced.length ? forceLine(forced) : ''}
 
 ${prompt}`;
 
-export function buildArgs({ model, effort, allowBash = false, maxBudgetUsd, showThinking = true } = {}) {
+export function buildArgs({ model, effort, allowBash = false, maxBudgetUsd, showThinking = true }: ClaudeFlags = {}): string[] {
   // Only Skill is pre-approved: allowing Read outright would open the other side's workspace.
   return [
     '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
@@ -34,7 +94,7 @@ export function buildArgs({ model, effort, allowBash = false, maxBudgetUsd, show
 const SESSION_VAR = /^(CLAUDECODE|AI_AGENT|CLAUDE_(EFFORT|PID|AGENT_SDK_\w+)|CLAUDE_CODE_\w+|MCP_CONNECTION_NONBLOCKING)$/i;
 const KEEP_VAR = /^CLAUDE_CODE_(OAUTH_(TOKEN|REFRESH_TOKEN|SCOPES)|USE_\w+|SKIP_\w+_AUTH|API_\w+|CLIENT_\w+|CERT_STORE|PROXY_\w+|GIT_BASH_PATH|MAX_OUTPUT_TOKENS|DISABLE_\w+)$/i;
 
-export function childEnv(env = process.env) {
+export function childEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const kept = Object.entries(env).filter(([name]) => !SESSION_VAR.test(name) || KEEP_VAR.test(name));
   return {
     ...Object.fromEntries(kept),
@@ -48,7 +108,7 @@ export function childEnv(env = process.env) {
 }
 
 // Skills, commands and agents are looked up through parent folders until a git root.
-function markAsRoot(workspace) {
+function markAsRoot(workspace: string): void {
   const git = path.join(workspace, '.git');
   for (const dir of ['objects', 'refs']) fs.mkdirSync(path.join(git, dir), { recursive: true });
   fs.writeFileSync(path.join(git, 'HEAD'), 'ref: refs/heads/main\n');
@@ -57,14 +117,14 @@ function markAsRoot(workspace) {
 const NOT_FOUND = 'Claude Code not found. Install it and make sure "claude" is on your PATH, or set TASTETEST_CLAUDE to its location';
 
 // npm's .cmd shims need a shell to run, so find the program they point to instead.
-function shimTarget(shim) {
+function shimTarget(shim: string): string {
   const targets = [...fs.readFileSync(shim, 'utf8').matchAll(/%~?dp0%?\\([^"%]+\.(?:[cm]?js|exe))"/gi)]
     .map((m) => m[1]).filter((t) => !/(^|\\)node\.exe$/i.test(t));
   if (!targets.length) throw new Error(`Can't tell what ${shim} runs. Set TASTETEST_CLAUDE to claude.exe or its cli.js`);
-  return path.resolve(path.dirname(shim), targets.at(-1));
+  return path.resolve(path.dirname(shim), targets.at(-1)!);
 }
 
-function findClaude() {
+function findClaude(): { command: string; prefix: string[] } {
   let file = process.env.TASTETEST_CLAUDE;
   if (!file) {
     const names = process.platform === 'win32' ? ['claude.exe', 'claude.cmd'] : ['claude'];
@@ -80,7 +140,7 @@ function findClaude() {
   return /\.[cm]?js$/i.test(file) ? { command: process.execPath, prefix: [file] } : { command: file, prefix: [] };
 }
 
-function killTree(child) {
+function killTree(child: ChildProcess): void {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === 'win32') {
     spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
@@ -90,11 +150,11 @@ function killTree(child) {
   }
 }
 
-export function findEntry(workspace) {
-  const pages = [];
+export function findEntry(workspace: string): string | null {
+  const pages: string[] = [];
   let level = [''];
   while (level.length) {
-    const next = [];
+    const next: string[] = [];
     for (const dir of level) {
       const entries = fs.readdirSync(path.join(workspace, dir), { withFileTypes: true })
         .sort((x, y) => (x.name < y.name ? -1 : 1));
@@ -110,7 +170,7 @@ export function findEntry(workspace) {
   return pages.find((p) => /(^|\/)index\.html$/i.test(p)) ?? pages[0] ?? null;
 }
 
-function describe({ name, input = {} }, workspace) {
+function describe({ name, input = {} }: Pick<ContentBlock, 'name' | 'input'>, workspace: string): string {
   const file = () => {
     const target = input.file_path ?? '';
     const rel = path.relative(workspace, path.resolve(workspace, target));
@@ -127,7 +187,7 @@ function describe({ name, input = {} }, workspace) {
   }
 }
 
-function resultError(result) {
+function resultError(result: StreamMessage): string | null {
   if (result.subtype === 'error_max_budget_usd') return 'Claude hit the spending cap before finishing';
   if (!result.is_error && result.subtype === 'success') return null;
   const detail = result.result || result.errors?.join('; ') || result.subtype;
@@ -135,13 +195,16 @@ function resultError(result) {
 }
 
 /** Follows partial messages to report tokens so far. Counts are exact once a message ends, estimated before that. */
-function createMeter(workspace, { onUsage, onThinking }) {
+function createMeter(workspace: string, { onUsage, onThinking }: {
+  onUsage: (usage: Usage) => void;
+  onThinking: (thinking: Thinking) => void;
+}): (event: StreamEvent) => void {
   let output = 0; // finished messages
   let input = 0;
   let thinking = 0; // current message
   let chars = 0;
   let status = 'Starting';
-  let block = null;
+  let block: { type?: string; name?: string; json: string; named: boolean } | null = null;
   const report = () => {
     const estimate = Math.round(thinking + chars / 3.5);
     onUsage({ output: output + estimate, input, estimated: estimate > 0, status });
@@ -151,7 +214,7 @@ function createMeter(workspace, { onUsage, onThinking }) {
       const u = event.message?.usage ?? {};
       input += (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
     } else if (event.type === 'content_block_start') {
-      block = { type: event.content_block?.type, name: event.content_block?.name, json: '' };
+      block = { type: event.content_block?.type, name: event.content_block?.name, json: '', named: false };
       status = block.type === 'thinking' ? 'Thinking' : block.type === 'tool_use' ? describe({ name: block.name }, workspace) : 'Replying';
     } else if (event.type === 'content_block_delta') {
       const d = event.delta ?? {};
@@ -163,7 +226,7 @@ function createMeter(workspace, { onUsage, onThinking }) {
         const field = block.json.match(/"(file_path|skill)"\s*:\s*("(?:[^"\\]|\\.)*")/);
         if (field) {
           block.named = true;
-          status = describe({ name: block.name, input: { [field[1]]: JSON.parse(field[2]) } }, workspace);
+          status = describe({ name: block.name, input: { [field[1]!]: JSON.parse(field[2]!) as string } }, workspace);
         }
       }
     } else if (event.type === 'content_block_stop') {
@@ -178,9 +241,9 @@ function createMeter(workspace, { onUsage, onThinking }) {
 }
 
 /** Runs one side. Failures end up in the variant's status and error, not as a rejection. */
-export async function runVariant(run, key, {
+export async function runVariant(run: Run, key: Key, {
   timeoutMs, signal, forceSkills = false, onEvent = () => {}, onUsage = () => {}, onThinking = () => {}, ...flags
-} = {}) {
+}: RunOptions = {}): Promise<void> {
   const variant = run.variants[key];
   Object.assign(variant, { status: 'running', error: null, usedSkills: [], entry: null });
   saveRun(run);
@@ -191,12 +254,12 @@ export async function runVariant(run, key, {
       onUsage: (e) => onUsage({ key, ...e }),
       onThinking: (e) => onThinking({ key, ...e }),
     });
-    const start = (extra) => runClaude({
+    const start = (extra: ClaudeFlags = {}) => runClaude({
       run, variant, workspace, flags: { ...flags, ...extra }, forceSkills, timeoutMs, signal, meter, emit: (text) => onEvent({ key, text }),
     });
-    await start().catch((err) => {
+    await start().catch((err: unknown) => {
       // The flag is undocumented, so a future Claude Code may reject it. Build without live thinking then.
-      if (!/unknown option.*--thinking-display/i.test(err.message)) throw err;
+      if (!/unknown option.*--thinking-display/i.test(messageOf(err))) throw err;
       return start({ showThinking: false });
     });
     variant.entry = findEntry(workspace);
@@ -204,19 +267,31 @@ export async function runVariant(run, key, {
     variant.status = 'done';
   } catch (err) {
     variant.status = 'failed';
-    variant.error = err.message;
+    variant.error = messageOf(err);
   }
   saveRun(run);
 }
 
-function runClaude({ run, variant, workspace, flags, forceSkills, timeoutMs, signal, meter, emit }) {
+interface Session {
+  run: Run;
+  variant: Variant;
+  workspace: string;
+  flags: ClaudeFlags;
+  forceSkills: boolean;
+  timeoutMs?: number | null;
+  signal?: AbortSignal;
+  meter: (event: StreamEvent) => void;
+  emit: (text: string) => void;
+}
+
+function runClaude({ run, variant, workspace, flags, forceSkills, timeoutMs, signal, meter, emit }: Session): Promise<void> {
   const { command, prefix } = findClaude();
   if (signal?.aborted) throw new Error('Stopped before it finished');
 
   const installed = new Map(variant.skills.map((s) => [folderName(s.name), s.name]));
-  const pendingSkills = new Map();
-  let failure = null;
-  let result = null;
+  const pendingSkills = new Map<string, string>();
+  let failure: string | null = null;
+  let result: StreamMessage | null = null;
   let started = false;
 
   return new Promise((resolve, reject) => {
@@ -224,14 +299,15 @@ function runClaude({ run, variant, workspace, flags, forceSkills, timeoutMs, sig
       cwd: workspace, env: childEnv(), windowsHide: true, detached: process.platform !== 'win32',
     });
     const transcript = fs.createWriteStream(transcriptPath(run.id, variant.key));
-    const stop = (reason) => { failure ??= reason; killTree(child); };
+    const stop = (reason: string) => { failure ??= reason; killTree(child); };
     const onAbort = () => stop('Stopped before it finished');
-    const timer = timeoutMs && setTimeout(
-      () => stop(`Timed out after ${Math.round(timeoutMs / 1000)} seconds`), Math.min(timeoutMs, 2 ** 31 - 1));
+    const timer = timeoutMs
+      ? setTimeout(() => stop(`Timed out after ${Math.round(timeoutMs / 1000)} seconds`), Math.min(timeoutMs, 2 ** 31 - 1))
+      : undefined;
     signal?.addEventListener('abort', onAbort, { once: true });
     transcript.on('error', (err) => stop(`Couldn't write the transcript: ${err.message}`));
 
-    const onMessage = (msg) => {
+    const onMessage = (msg: StreamMessage) => {
       if (msg.type === 'system' && msg.subtype === 'init') {
         started = true;
         variant.model = msg.model ?? null;
@@ -248,9 +324,10 @@ function runClaude({ run, variant, workspace, flags, forceSkills, timeoutMs, sig
       for (const block of content) {
         if (block.type === 'tool_use') {
           emit(describe(block, workspace));
-          if (block.name === 'Skill' && block.input?.skill) pendingSkills.set(block.id, block.input.skill);
-        } else if (block.type === 'tool_result' && pendingSkills.has(block.tool_use_id)) {
-          const skill = pendingSkills.get(block.tool_use_id);
+          if (block.name === 'Skill' && block.id && block.input?.skill) pendingSkills.set(block.id, block.input.skill);
+        } else if (block.type === 'tool_result') {
+          const skill = pendingSkills.get(block.tool_use_id ?? '');
+          if (!skill) continue;
           const name = installed.get(skill) ?? skill;
           if (!block.is_error && !variant.usedSkills.includes(name)) variant.usedSkills.push(name);
         }
@@ -258,36 +335,37 @@ function runClaude({ run, variant, workspace, flags, forceSkills, timeoutMs, sig
     };
 
     let buffer = '';
-    const onLine = (line) => {
-      let msg = null;
-      try { msg = JSON.parse(line); } catch { /* not JSON: keep it in the transcript */ }
+    const onLine = (line: string) => {
+      let msg: StreamMessage | null = null;
+      try { msg = JSON.parse(line) as StreamMessage; } catch { /* not JSON: keep it in the transcript */ }
       // Partial messages are repeated in full later, so they stay out of the transcript.
       if (msg?.type === 'stream_event') return meter(msg.event ?? {});
       if (line) transcript.write(`${line}\n`);
       if (msg && typeof msg === 'object') onMessage(msg);
     };
-    child.stdout.setEncoding('utf8').on('data', (chunk) => {
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
       const lines = (buffer + chunk).split('\n');
-      buffer = lines.pop();
+      buffer = lines.pop() ?? '';
       lines.forEach(onLine);
     });
     let stderr = '';
-    child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr = (stderr + chunk).slice(-2000); });
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-2000); });
     child.stdin.on('error', () => {});
     child.stdin.end(wrapPrompt(run.prompt, forceSkills ? [...installed.keys()] : []));
 
     let settled = false;
-    const settle = (code, spawnError) => {
+    const settle = (code: number | null, spawnError?: Error) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
       onLine(buffer);
       const tail = stderr.trim().split('\n').slice(-8).join('\n');
-      const withTail = (text) => (tail ? `${text}\n${tail}` : text);
+      const withTail = (text: string) => (tail ? `${text}\n${tail}` : text);
       let error = failure;
-      if (!error && spawnError) error = spawnError.code === 'ENOENT' ? NOT_FOUND : `Couldn't start Claude Code: ${spawnError.message}`;
-      if (!error && result && resultError(result)) error = withTail(resultError(result));
+      if (!error && spawnError) error = isErrno(spawnError, 'ENOENT') ? NOT_FOUND : `Couldn't start Claude Code: ${spawnError.message}`;
+      const reported = result && resultError(result);
+      if (!error && reported) error = withTail(reported);
       if (!error && (code !== 0 || !result || !started)) {
         error = withTail(code ? `Claude Code exited with code ${code}` : 'Claude Code stopped before finishing');
       }
@@ -300,7 +378,7 @@ function runClaude({ run, variant, workspace, flags, forceSkills, timeoutMs, sig
     // A background process left behind by Bash can hold the pipes open after Claude exits.
     child.on('exit', (code) => setTimeout(() => {
       if (settled) return;
-      if (process.platform !== 'win32') try { process.kill(-child.pid, 'SIGKILL'); } catch {}
+      if (process.platform !== 'win32') try { process.kill(-child.pid!, 'SIGKILL'); } catch {}
       child.stdout.destroy();
       child.stderr.destroy();
       settle(code);

@@ -5,11 +5,14 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { createRun, saveRun, loadRun, workspaceDir } from '../src/store.js';
-import { startServer } from '../src/server.js';
+import type { RevealedSideView, RunSummary, RunView } from '../src/api.ts';
+import { createRun, saveRun, loadRun, workspaceDir, KEYS, type Key, type Run } from '../src/store.ts';
+import { startServer, type ResultsServer } from '../src/server.ts';
 
 const previousHome = process.env.TASTETEST_HOME;
-let home, server;
+let home: string;
+let server: ResultsServer;
+const ORDERS: Key[][] = [['a', 'b'], ['b', 'a']];
 
 before(async () => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), 'tastetest-server-'));
@@ -24,13 +27,19 @@ after(async () => {
 });
 beforeEach(() => fs.rmSync(path.join(home, 'runs'), { recursive: true, force: true }));
 
-function fixture({ blind = true, order = ['a', 'b'], entry = 'index.html', edit } = {}) {
+interface Fixture {
+  blind?: boolean;
+  order?: Key[];
+  entry?: string;
+  edit?: (run: Run) => void;
+}
+function fixture({ blind = true, order = ['a', 'b'], entry = 'index.html', edit }: Fixture = {}) {
   const run = createRun({
     prompt: 'a bakery page', blind, skillsB: [],
     skillsA: [{ name: 'secret-skill', source: path.join(home, 'secret-skill') }],
   });
   run.order = order;
-  for (const key of ['a', 'b']) {
+  for (const key of KEYS) {
     const file = path.join(workspaceDir(run.id, key), entry);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, `site ${key}`);
@@ -45,7 +54,18 @@ function fixture({ blind = true, order = ['a', 'b'], entry = 'index.html', edit 
 }
 
 /** Raw request: fetch would normalise paths and refuse to set Host. */
-function raw(base, { path: p = '/', method = 'GET', headers = {}, body } = {}) {
+interface RawRequest {
+  path?: string;
+  method?: string;
+  headers?: http.OutgoingHttpHeaders;
+  body?: string;
+}
+interface RawResponse {
+  status: number | undefined;
+  headers: http.IncomingHttpHeaders;
+  text: string;
+}
+function raw(base: string, { path: p = '/', method = 'GET', headers = {}, body }: RawRequest = {}): Promise<RawResponse> {
   const { hostname, port } = new URL(base);
   return new Promise((resolve, reject) => {
     const req = http.request({ hostname, port, path: p, method, headers }, (res) => {
@@ -56,14 +76,15 @@ function raw(base, { path: p = '/', method = 'GET', headers = {}, body } = {}) {
     req.on('error', reject).end(body);
   });
 }
-const post = (id, action, body = {}, headers = {}) => raw(server.url, {
+const post = (id: string, action: string, body: object | null = {}, headers: http.OutgoingHttpHeaders = {}) => raw(server.url, {
   path: `/api/runs/${id}/${action}`, method: 'POST', body: JSON.stringify(body),
   headers: { 'content-type': 'application/json', origin: server.url, ...headers },
 });
-const getRun = async (id) => (await fetch(`${server.url}/api/runs/${id}`)).json();
+const getRun = async (id: string) => await (await fetch(`${server.url}/api/runs/${id}`)).json() as RunView;
+const siteOf = async (id: string) => (await getRun(id)).sides[0]!.url!;
 
 test('blind responses carry nothing that identifies a side', async () => {
-  for (const order of [['a', 'b'], ['b', 'a']]) {
+  for (const order of ORDERS) {
     const run = fixture({ order });
     const data = await getRun(run.id);
     assert.deepEqual(Object.keys(data).sort(), ['blind', 'createdAt', 'id', 'prompt', 'revealed', 'sides', 'vote']);
@@ -74,12 +95,13 @@ test('blind responses carry nothing that identifies a side', async () => {
       // Random ports could contain these digits.
       assert.ok(!text.replace(/127\.0\.0\.1:\d+/g, '').includes(leak), leak);
     }
-    for (const side of data.sides) assert.match(side.url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+    for (const side of data.sides) assert.match(side.url!, /^http:\/\/127\.0\.0\.1:\d+\/$/);
     // The display order is honoured by what each URL serves.
-    const bodies = await Promise.all(data.sides.map(async (s) => (await fetch(s.url)).text()));
+    const bodies = await Promise.all(data.sides.map(async (s) => (await fetch(s.url!)).text()));
     assert.deepEqual(bodies, order.map((k) => `site ${k}`));
   }
-  assert.ok((await (await fetch(`${server.url}/api/runs`)).json()).every((r) => r.vote === null && r.winner === null));
+  const all = await (await fetch(`${server.url}/api/runs`)).json() as RunSummary[];
+  assert.ok(all.every((r) => r.vote === null && r.winner === null));
 });
 
 test('blind errors are scrubbed only when they identify a side', async () => {
@@ -91,17 +113,17 @@ test('blind errors are scrubbed only when they identify a side', async () => {
   };
   for (const [error, kept] of Object.entries(cases)) {
     const run = fixture({ edit: (r) => Object.assign(r.variants.b, { status: 'failed', error, entry: null }) });
-    const side = (await getRun(run.id)).sides[1];
+    const side = (await getRun(run.id)).sides[1]!;
     assert.equal(side.status, 'failed');
     assert.equal(side.url, null);
     assert.equal(side.error === error, kept, error);
     await post(run.id, 'reveal');
-    assert.equal((await getRun(run.id)).sides[1].error, error);
+    assert.equal((await getRun(run.id)).sides[1]!.error, error);
   }
 });
 
 test('votes map to the right variant in both orders, then reveal', async () => {
-  const expected = [
+  const expected: [Key[], string, string][] = [
     [['a', 'b'], 'left', 'a'], [['a', 'b'], 'right', 'b'],
     [['b', 'a'], 'left', 'b'], [['b', 'a'], 'right', 'a'],
     [['b', 'a'], 'tie', 'tie'],
@@ -110,11 +132,11 @@ test('votes map to the right variant in both orders, then reveal', async () => {
     const run = fixture({ order });
     const res = await post(run.id, 'vote', { choice });
     assert.equal(res.status, 200);
-    const data = JSON.parse(res.text);
+    const data = JSON.parse(res.text) as RunView & { sides: RevealedSideView[] };
     assert.equal(data.vote, stored);
     assert.equal(data.revealed, true);
     assert.deepEqual(data.sides.map((s) => s.key), order);
-    assert.deepEqual(data.sides[order.indexOf('a')].skills, ['secret-skill']);
+    assert.deepEqual(data.sides[order.indexOf('a')]!.skills, ['secret-skill']);
     assert.equal(loadRun(run.id).vote, stored);
     assert.equal((await post(run.id, 'vote', { choice })).status, 409);
   }
@@ -130,7 +152,7 @@ test('reveal keeps the vote empty and closes a blind run to voting', async () =>
 
 test('non-blind runs can be voted on again', async () => {
   const run = fixture({ blind: false });
-  assert.equal((await getRun(run.id)).sides[0].key, 'a');
+  assert.equal(((await getRun(run.id)).sides[0] as RevealedSideView).key, 'a');
   assert.equal((await post(run.id, 'vote', { choice: 'left' })).status, 200);
   assert.equal((await post(run.id, 'vote', { choice: 'right' })).status, 200);
   assert.equal(loadRun(run.id).vote, 'b');
@@ -149,7 +171,7 @@ test('bad votes are rejected and change nothing', async () => {
 
 test('POST needs a same-origin Origin and JSON; every request needs a local Host', async () => {
   const run = fixture();
-  const site = new URL((await getRun(run.id)).sides[0].url).origin;
+  const site = new URL(await siteOf(run.id)).origin;
   const vote = { choice: 'left' };
   const { port } = server;
   for (const origin of [site, 'null', 'http://evil.example', `http://localhost:${port}`]) {
@@ -177,8 +199,8 @@ test('sites serve root-absolute paths, directories and MIME types from the entry
   fs.mkdirSync(path.join(dist, 'about'));
   fs.writeFileSync(path.join(dist, 'about', 'index.html'), 'about');
   fs.writeFileSync(path.join(workspaceDir(run.id, 'a'), 'outside.txt'), 'outside');
-  const { url } = (await getRun(run.id)).sides[0];
-  assert.match((await raw(url, { path: '/style.css?v=1' })).headers['content-type'], /^text\/css/);
+  const url = await siteOf(run.id);
+  assert.match((await raw(url, { path: '/style.css?v=1' })).headers['content-type']!, /^text\/css/);
   assert.equal((await raw(url, { path: '/my%20font.woff2' })).headers['content-type'], 'font/woff2');
   assert.equal((await raw(url, { path: '/about/' })).text, 'about');
   assert.equal((await raw(url, { path: '//about' })).headers.location, '/about/');
@@ -186,7 +208,7 @@ test('sites serve root-absolute paths, directories and MIME types from the entry
   assert.equal((await raw(url, { path: '/', method: 'POST' })).status, 405);
 
   const named = fixture({ entry: 'my page.html' });
-  const page = (await getRun(named.id)).sides[0].url;
+  const page = await siteOf(named.id);
   assert.equal(await (await fetch(page)).text(), 'site a');
 });
 
@@ -199,7 +221,7 @@ test('sites block traversal, dot-segments, symlink escapes and malformed escapes
   // Junctions need no privileges on Windows; the type is ignored elsewhere.
   fs.symlinkSync(path.join(root, '..'), path.join(root, 'up'), 'junction');
   fs.symlinkSync(path.join(root, '.claude'), path.join(root, 'cfg'), 'junction');
-  const { url } = (await getRun(run.id)).sides[0];
+  const url = await siteOf(run.id);
   for (const p of [
     '/../run.json', '/%2e%2e/run.json', '/..%2frun.json', '/..%5crun.json', '/x/../../run.json',
     '/.env', '/%2eenv', '/.claude/skills/x.txt', '/%2Eclaude/', '/cfg/skills/x.txt', '/CLAUDE~1/skills/x.txt',
@@ -218,7 +240,7 @@ test('sites block traversal, dot-segments, symlink escapes and malformed escapes
 test('an entry outside the workspace is never served', async () => {
   for (const entry of ['../run.json', '../b/index.html', '.claude/index.html', 'gone.html']) {
     const run = fixture({ edit: (r) => { r.variants.a.entry = entry; } });
-    assert.equal((await getRun(run.id)).sides[0].url, null, entry);
+    assert.equal((await getRun(run.id)).sides[0]!.url, null, entry);
   }
 });
 
@@ -226,9 +248,12 @@ test('the app is served at / and /runs/:id; unknown runs are 404', async () => {
   for (const p of ['/', '/runs/whatever']) {
     const res = await fetch(server.url + p);
     assert.equal(res.status, 200);
-    assert.match(res.headers.get('content-type'), /^text\/html/);
+    assert.match(res.headers.get('content-type')!, /^text\/html/);
     assert.match(await res.text(), /src="\/app\.js"/);
   }
+  const script = await fetch(`${server.url}/app.js`);
+  assert.match(script.headers.get('content-type')!, /^text\/javascript/);
+  assert.doesNotMatch(await script.text(), /import /);
   assert.equal((await fetch(`${server.url}/api/runs/nope`)).status, 404);
   assert.equal((await fetch(`${server.url}/api/runs/NOT_VALID`)).status, 404);
 });
@@ -237,14 +262,15 @@ test('a busy port moves on to the next; close() ends keep-alive connections ever
   const run = fixture();
   const second = await startServer({ port: server.port });
   assert.notEqual(second.port, server.port);
-  const { sides } = await (await fetch(`${second.url}/api/runs/${run.id}`)).json();
-  const sockets = await Promise.all([second.url, sides[0].url].map((u) => new Promise((resolve) => {
+  const view = await (await fetch(`${second.url}/api/runs/${run.id}`)).json() as RunView;
+  const [left, right] = view.sides.map((s) => s.url!) as [string, string];
+  const sockets = await Promise.all([second.url, left].map((u) => new Promise<net.Socket>((resolve) => {
     const { host, port } = new URL(u);
-    const socket = net.connect(port, '127.0.0.1', () => socket.write(`GET / HTTP/1.1\r\nHost: ${host}\r\n\r\n`));
+    const socket = net.connect(Number(port), '127.0.0.1', () => socket.write(`GET / HTTP/1.1\r\nHost: ${host}\r\n\r\n`));
     socket.on('error', () => {}).once('data', () => resolve(socket));
   })));
   const ended = sockets.map((s) => new Promise((resolve) => { s.on('close', resolve); s.resume(); }));
   await second.close();
   await Promise.all(ended);
-  for (const u of [second.url, sides[0].url, sides[1].url]) await assert.rejects(fetch(u));
+  for (const u of [second.url, left, right]) await assert.rejects(fetch(u));
 });

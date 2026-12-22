@@ -18,7 +18,7 @@ fs.writeFileSync(fake, `import fs from 'node:fs';
   fs.writeFileSync('index.html', 'x');
   console.log(JSON.stringify({ type: 'system', subtype: 'init', skills }));
   console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }));`);
-const cli = (args, input) => spawnSync(process.execPath, [bin, ...args], {
+const cli = (args: string[], input?: string) => spawnSync(process.execPath, [bin, ...args], {
   input, encoding: 'utf8', timeout: 20_000,
   env: { ...process.env, TASTETEST_HOME: path.join(root, 'home'), TASTETEST_CLAUDE: fake },
 });

@@ -3,9 +3,26 @@
   "version": "0.1.0",
   "description": "A/B test Claude Code skills: same prompt, two skill sets, compared side by side",
   "type": "module",
-  "bin": { "tastetest": "bin/tastetest.js" },
-  "files": ["bin", "src", "public"],
-  "scripts": { "test": "node --test" },
-  "engines": { "node": ">=20" },
-  "license": "MIT"
+  "bin": {
+    "tastetest": "bin/tastetest.js"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "public"
+  ],
+  "scripts": {
+    "build": "tsc -p . && tsc -p src/web",
+    "typecheck": "tsc -p . --noEmit && tsc -p src/web --noEmit && tsc -p test",
+    "prepare": "npm run build",
+    "test": "npm run build && tsc -p test && node --test \"test/*.test.ts\""
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "typescript": "^7.1.2"
+  }
 }

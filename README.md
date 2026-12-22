@@ -8,6 +8,7 @@ Requires Node 20+ and [Claude Code](https://claude.com/claude-code), logged in.
 
 ```sh
 git clone https://github.com/sumeru-26/TasteTest && cd TasteTest
+npm install   # also builds it
 npm link
 ```
 
@@ -55,6 +56,10 @@ Each comparison runs two full Claude sessions against your plan or API key. One 
 
 ## Develop
 
+The code is TypeScript in `src/`, compiled to `dist/`. The results page's script is in `src/web/`. There are no runtime dependencies.
+
 ```sh
-npm test
+npm run build       # needed after each change, since the command runs from dist/
+npm run typecheck
+npm test            # builds and type-checks first; needs Node 22.18+
 ```

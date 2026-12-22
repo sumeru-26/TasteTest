@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PassThrough } from 'node:stream';
 import { beforeEach, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { editSettings, loadSettings } from '../src/settings.js';
+import { fakeTerminal } from './fake-terminal.ts';
+import { editSettings, loadSettings } from '../src/settings.ts';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tastetest-settings-'));
 process.env.TASTETEST_HOME = home;
@@ -16,19 +16,16 @@ beforeEach(() => fs.rmSync(file, { force: true }));
 test.after(() => fs.rmSync(home, { recursive: true, force: true }));
 
 const UP = '\x1b[A', DOWN = '\x1b[B', ENTER = '\r', ESC = '\x1b';
-async function drive(keys) {
-  const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {} });
-  const output = Object.assign(new PassThrough(), { isTTY: true, columns: 80 });
-  let text = '';
-  output.on('data', (d) => { text += d; });
-  const done = editSettings({ input, output });
+async function drive(keys: string[]) {
+  const io = fakeTerminal({ columns: 80 });
+  const done = editSettings(io);
   for (const key of keys) {
     await sleep(20);
-    input.write(key);
+    io.type(key);
     if (key === ESC) await sleep(600); // readline waits to see whether Esc starts a sequence
   }
   await done;
-  return text;
+  return io.text();
 }
 
 test('arrow keys pick each setting, including none for budget and timeout', async () => {
@@ -60,11 +57,11 @@ test('runs use saved settings, and flags override them', () => {
     const skills = fs.existsSync('.claude/skills') ? ['demo'] : [];
     console.log(JSON.stringify({ type: 'system', subtype: 'init', skills }));
     console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }));`);
-  const run = (...flags) => {
+  const run = (...flags: string[]) => {
     const r = spawnSync(process.execPath, [fileURLToPath(new URL('../bin/tastetest.js', import.meta.url)), 'x', '--a', skill, ...flags],
       { encoding: 'utf8', timeout: 20_000, env: { ...process.env, TASTETEST_CLAUDE: fake } });
     assert.equal(r.status, 0, r.stderr);
-    return { out: r.stdout, argv: JSON.parse(fs.readFileSync(path.join(home, 'argv.json'))) };
+    return { out: r.stdout, argv: JSON.parse(fs.readFileSync(path.join(home, 'argv.json'), 'utf8')) as string[] };
   };
   fs.writeFileSync(file, JSON.stringify({ model: 'opus', effort: 'low', budget: 2, timeout: null }));
   const saved = run();

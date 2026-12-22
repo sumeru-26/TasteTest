@@ -1,14 +1,14 @@
 import fs from 'node:fs';
-import { parseArgs } from 'node:util';
+import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { spawn } from 'node:child_process';
-import { createRun, listRuns, loadRun, runDir, workspaceDir } from './store.js';
-import { discoverSkills, installSkills, resolveSkill, sameSkills } from './skills.js';
-import { runVariant } from './runner.js';
-import { describeSettings, editSettings, loadSettings, positive } from './settings.js';
-import { pickSkills } from './picker.js';
-import { ask } from './terminal.js';
-import { createProgress, paint } from './progress.js';
-import { ensureServer, stopServer } from './background.js';
+import { createRun, KEYS, listRuns, loadRun, runDir, workspaceDir, type SkillRef } from './store.ts';
+import { discoverSkills, installSkills, resolveSkill, sameSkills } from './skills.ts';
+import { runVariant } from './runner.ts';
+import { describeSettings, editSettings, loadSettings, positive, type Settings } from './settings.ts';
+import { pickSkills } from './picker.ts';
+import { ask } from './terminal.ts';
+import { createProgress, paint } from './progress.ts';
+import { ensureServer, stopServer } from './background.ts';
 
 const HELP = `tastetest: A/B test Claude Code skills
 
@@ -63,24 +63,33 @@ const OPTIONS = {
   'no-open': { type: 'boolean', default: false },
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean', short: 'v' },
-};
+} as const satisfies ParseArgsConfig['options'];
+
+const parse = (args: string[]) => parseArgs({ args, options: OPTIONS, allowPositionals: true });
+type Options = ReturnType<typeof parse>['values'];
 
 // A flag beats the saved setting; "default" or "none" clears it for one run.
-function withSaved(opts) {
+function withSaved(opts: Options): Settings {
   const saved = loadSettings();
-  const number = (key) => (opts[key] === undefined ? saved[key] : opts[key] === 'none' ? null : positive(opts[key], `--${key}`));
-  const name = (key) => (opts[key] === undefined ? saved[key] : opts[key] === 'default' ? null : opts[key]);
+  const number = (key: 'budget' | 'timeout') => {
+    const flag = opts[key];
+    return flag === undefined ? saved[key] : flag === 'none' ? null : positive(flag, `--${key}`);
+  };
+  const name = (key: 'model' | 'effort') => {
+    const flag = opts[key];
+    return flag === undefined ? saved[key] : flag === 'default' ? null : flag;
+  };
   return { model: name('model'), effort: name('effort'), budget: number('budget'), timeout: number('timeout') };
 }
 
-function parsePort(value) {
+function parsePort(value: string): number {
   const n = Number(value);
   if (!/^\d+$/.test(value) || n > 65535) throw new Error(`--port must be between 0 and 65535, got "${value}"`);
   return n;
 }
 
-export async function main(argv) {
-  const { values: opts, positionals } = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true });
+export async function main(argv: string[]): Promise<void> {
+  const { values: opts, positionals } = parse(argv);
   if (opts.version) {
     const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     return console.log(pkg.version);
@@ -101,10 +110,10 @@ export async function main(argv) {
   return compare(positionals, opts);
 }
 
-async function compare(positionals, opts) {
+async function compare(positionals: string[], opts: Options): Promise<void> {
   if (opts.file && positionals.length) throw new Error('Give the prompt as text or with --file, not both');
   if (positionals.length > 1) throw new Error('Put the prompt in quotes so it arrives as one argument');
-  const resolveSet = (specs) =>
+  const resolveSet = (specs: string[]) =>
     specs.flatMap((s) => s.split(',')).map((s) => s.trim()).filter(Boolean).map((s) => resolveSkill(s));
   // With neither side given, ask. With one, the other has no skills.
   const askSkills = !opts.a.length && !opts.b.length && process.stdin.isTTY && process.stdout.isTTY;
@@ -138,7 +147,7 @@ async function compare(positionals, opts) {
     throw err;
   }
 
-  const names = (skills) => skills.map((s) => s.name).join(', ') || 'no skills';
+  const names = (skills: SkillRef[]) => skills.map((s) => s.name).join(', ') || 'no skills';
   console.log(`Run ${run.id}\n${paint('a', `A: ${names(skillsA)}`)}\n${paint('b', `B: ${names(skillsB)}`)}\n${describeSettings(settings).join(' | ')}\n`);
 
   const abort = new AbortController();
@@ -148,7 +157,7 @@ async function compare(positionals, opts) {
     abort.abort();
   };
   process.once('SIGINT', onInterrupt);
-  await Promise.all(['a', 'b'].map(async (key) => {
+  await Promise.all(KEYS.map(async (key) => {
     await runVariant(run, key, { ...runOpts, ...progress, signal: abort.signal });
     progress.finish(run.variants[key]);
   }));
@@ -171,7 +180,7 @@ async function compare(positionals, opts) {
   console.log(`\nCompare them with: tastetest view ${run.id}`);
 }
 
-async function serve(id, opts) {
+async function serve(id: string | undefined, opts: Options): Promise<void> {
   const port = parsePort(opts.port);
   const server = await ensureServer(port);
   const url = id ? new URL(`/runs/${id}`, server.url).href : server.url;
@@ -179,12 +188,12 @@ async function serve(id, opts) {
   if (!opts['no-open']) openBrowser(url);
 }
 
-async function stop() {
+async function stop(): Promise<void> {
   console.log((await stopServer()) ? 'Stopped the results site.' : 'The results site is not running.');
 }
 
-function openBrowser(url) {
-  const [cmd, args] =
+function openBrowser(url: string): void {
+  const [cmd, args]: [string, string[]] =
     process.platform === 'win32' ? ['rundll32', ['url.dll,FileProtocolHandler', url]]
     : process.platform === 'darwin' ? ['open', [url]]
     : ['xdg-open', [url]];
@@ -192,7 +201,7 @@ function openBrowser(url) {
   spawn(cmd, args, { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
 }
 
-function printRuns() {
+function printRuns(): void {
   const runs = listRuns();
   if (!runs.length) return console.log('No runs yet. Start one with: tastetest "<prompt>" --a <skill>');
   for (const run of runs) {
@@ -203,7 +212,7 @@ function printRuns() {
   }
 }
 
-function printSkills() {
+function printSkills(): void {
   const skills = discoverSkills();
   if (!skills.length) return console.log('No installed skills found. You can still pass a path to a skill folder.');
   const width = Math.max(...skills.map((s) => s.name.length));

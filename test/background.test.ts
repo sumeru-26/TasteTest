@@ -10,14 +10,14 @@ const bin = fileURLToPath(new URL('../bin/tastetest.js', import.meta.url));
 
 test('view returns at once, is reused, and stop closes it', async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tastetest-bg-'));
-  const cli = (...args) => {
+  const cli = (...args: string[]) => {
     const r = spawnSync(process.execPath, [bin, ...args], {
       encoding: 'utf8', timeout: 20_000, env: { ...process.env, TASTETEST_HOME: home },
     });
     assert.equal(r.status, 0, r.stderr || String(r.error));
     return r.stdout;
   };
-  const view = () => cli('view', '--no-open', '--port', '0').match(/Results: (\S+)/)[1];
+  const view = () => cli('view', '--no-open', '--port', '0').match(/Results: (\S+)/)![1]!;
   t.after(() => {
     cli('stop');
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });

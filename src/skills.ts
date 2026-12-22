@@ -1,18 +1,34 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { SkillRef } from './store.ts';
+
+export interface DiscoveredSkill extends SkillRef {
+  origin: 'project' | 'personal' | 'plugin';
+}
+export interface LookupOptions {
+  cwd?: string;
+  claudeDir?: string;
+}
+interface PluginInstall {
+  installPath?: string;
+  projectPath?: string;
+}
+interface PluginRegistry {
+  plugins?: Record<string, PluginInstall | PluginInstall[]>;
+}
 
 const SKIP_COPY = new Set(['.git', 'node_modules']);
 const configDir = () => process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
-const isSkill = (dir) => fs.statSync(path.join(dir, 'SKILL.md'), { throwIfNoEntry: false })?.isFile() ?? false;
+const isSkill = (dir: string) => fs.statSync(path.join(dir, 'SKILL.md'), { throwIfNoEntry: false })?.isFile() ?? false;
 
-function readJson(file) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+function readJson<T>(file: string): T | null {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')) as T; } catch { return null; }
 }
 
 // Synced skills sit a few folders deep, next to dot folders holding stale copies.
-function skillFolders(root, depth = 3) {
-  let entries;
+function skillFolders(root: string, depth = 3): string[] {
+  let entries: fs.Dirent[];
   try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { return []; }
   return entries
     .filter((e) => !e.name.startsWith('.') && e.name !== 'node_modules' && (e.isDirectory() || e.isSymbolicLink()))
@@ -21,23 +37,24 @@ function skillFolders(root, depth = 3) {
     .flatMap((dir) => (isSkill(dir) ? [dir] : depth > 1 ? skillFolders(dir, depth - 1) : []));
 }
 
-function isInside(child, parent) {
+function isInside(child: string, parent: string): boolean {
   const rel = path.relative(parent, child);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
-function pluginSkills(claudeDir, cwd) {
-  const installed = readJson(path.join(claudeDir, 'plugins', 'installed_plugins.json'))?.plugins ?? {};
+function pluginSkills(claudeDir: string, cwd: string): DiscoveredSkill[] {
+  const installed = readJson<PluginRegistry>(path.join(claudeDir, 'plugins', 'installed_plugins.json'))?.plugins ?? {};
   return Object.entries(installed).flatMap(([id, installs]) => {
     const plugin = id.replace(/@[^@]*$/, '');
     return [installs].flat()
-      .filter((i) => i?.installPath && (!i.projectPath || isInside(cwd, i.projectPath)))
-      .flatMap(({ installPath }) => {
-        const extra = readJson(path.join(installPath, '.claude-plugin', 'plugin.json'))?.skills ?? [];
-        const roots = ['skills', ...[extra].flat().filter((p) => typeof p === 'string')];
-        const found = roots.map((r) => path.resolve(installPath, r))
+      .filter((i) => !i?.projectPath || isInside(cwd, i.projectPath))
+      .flatMap(({ installPath }): DiscoveredSkill[] => {
+        if (!installPath) return [];
+        const extra = readJson<{ skills?: unknown }>(path.join(installPath, '.claude-plugin', 'plugin.json'))?.skills ?? [];
+        const roots = ['skills', ...[extra].flat().filter((p): p is string => typeof p === 'string')];
+        const found: DiscoveredSkill[] = roots.map((r) => path.resolve(installPath, r))
           .flatMap((dir) => (isSkill(dir) ? [dir] : skillFolders(dir, 1)))
-          .map((source) => ({ name: `${plugin}:${path.basename(source)}`, source, origin: 'plugin' }));
+          .map((source) => ({ name: `${plugin}:${path.basename(source)}`, source, origin: 'plugin' as const }));
         if (isSkill(installPath)) found.push({ name: `${plugin}:${plugin}`, source: installPath, origin: 'plugin' });
         return found;
       });
@@ -45,9 +62,9 @@ function pluginSkills(claudeDir, cwd) {
 }
 
 /** Installed skills; when a name appears twice, the first source (project, personal, plugin) wins. */
-export function discoverSkills({ cwd = process.cwd(), claudeDir = configDir() } = {}) {
-  const from = (root, origin) => skillFolders(root).map((source) => ({ name: path.basename(source), source, origin }));
-  const seen = new Set();
+export function discoverSkills({ cwd = process.cwd(), claudeDir = configDir() }: LookupOptions = {}): DiscoveredSkill[] {
+  const from = (root: string, origin: DiscoveredSkill['origin']) => skillFolders(root).map((source) => ({ name: path.basename(source), source, origin }));
+  const seen = new Set<string>();
   return [
     ...from(path.resolve(cwd, '.claude', 'skills'), 'project'),
     ...from(path.resolve(claudeDir, 'skills'), 'personal'),
@@ -55,26 +72,24 @@ export function discoverSkills({ cwd = process.cwd(), claudeDir = configDir() } 
   ].filter(({ name }) => !seen.has(name) && seen.add(name));
 }
 
-function skillAt(spec, cwd) {
+function skillAt(spec: string, cwd: string): SkillRef | null {
   let dir = path.resolve(cwd, spec.replace(/^~(?=$|[\\/])/, () => os.homedir()));
   if (path.basename(dir).toLowerCase() === 'skill.md') dir = path.dirname(dir);
   return isSkill(dir) ? { name: path.basename(dir), source: dir } : null;
 }
 
-/** @returns {import('./store.js').SkillRef} */
-export function skillFromPath(spec, cwd = process.cwd()) {
+export function skillFromPath(spec: string, cwd = process.cwd()): SkillRef {
   const skill = skillAt(spec, cwd);
   if (!skill) throw new Error(`No SKILL.md found at ${spec}`);
   return skill;
 }
 
-export const sameSkills = (a, b) => {
-  const identity = (skills) => skills.map((s) => s.source).sort().join('\n');
+export const sameSkills = (a: SkillRef[], b: SkillRef[]): boolean => {
+  const identity = (skills: SkillRef[]) => skills.map((s) => s.source).sort().join('\n');
   return identity(a) === identity(b);
 };
 
-/** @returns {import('./store.js').SkillRef} */
-export function resolveSkill(spec, opts = {}) {
+export function resolveSkill(spec: string, opts: LookupOptions = {}): SkillRef {
   const cwd = opts.cwd ?? process.cwd();
   if (/[\\/]|^[.~]/.test(spec) || path.isAbsolute(spec)) {
     return skillFromPath(spec, cwd);
@@ -93,13 +108,13 @@ export function resolveSkill(spec, opts = {}) {
 }
 
 /** Folder a skill is installed under, which is also the name Claude Code reports for it. */
-export function folderName(name) {
-  const safe = name.split(':').pop().replace(/[^\w.-]+/g, '-').replace(/^[.-]+|[.-]+$/g, '');
+export function folderName(name: string): string {
+  const safe = name.split(':').at(-1)!.replace(/[^\w.-]+/g, '-').replace(/^[.-]+|[.-]+$/g, '');
   if (!safe) throw new Error(`Skill name "${name}" can't be used as a folder name`);
   return safe;
 }
 
-function copyDir(from, to, ancestors = []) {
+function copyDir(from: string, to: string, ancestors: string[] = []): void {
   const real = fs.realpathSync(from);
   if (ancestors.includes(real)) return;
   fs.mkdirSync(to, { recursive: true });
@@ -112,9 +127,14 @@ function copyDir(from, to, ancestors = []) {
   }
 }
 
+interface InstallStep {
+  skill: SkillRef;
+  folder: string;
+}
+
 /** Pairs each skill with its install folder; throws if two would share one. */
-export function planInstall(skills) {
-  const targets = new Map();
+export function planInstall(skills: SkillRef[]): InstallStep[] {
+  const targets = new Map<string, InstallStep>();
   for (const skill of skills) {
     const folder = folderName(skill.name);
     const clash = targets.get(folder.toLowerCase());
@@ -126,7 +146,7 @@ export function planInstall(skills) {
   return [...targets.values()];
 }
 
-export function installSkills(skills, workspace) {
+export function installSkills(skills: SkillRef[], workspace: string): void {
   for (const { skill, folder } of planInstall(skills)) {
     copyDir(skill.source, path.join(workspace, '.claude', 'skills', folder));
   }

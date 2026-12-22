@@ -3,11 +3,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { createProgress, formatTokens } from '../src/progress.js';
-import { buildArgs, runVariant } from '../src/runner.js';
-import { createRun, transcriptPath } from '../src/store.js';
+import type { Key } from '../src/store.ts';
+import { createProgress, formatTokens, type Usage } from '../src/progress.ts';
+import { buildArgs, runVariant } from '../src/runner.ts';
+import { createRun, transcriptPath } from '../src/store.ts';
 
-const sink = (isTTY) => ({ isTTY, columns: 80, text: '', write(s) { this.text += s; } });
+const sink = (isTTY: boolean) => ({ isTTY, columns: 80, text: '', write(s: string) { this.text += s; } });
 
 delete process.env.NO_COLOR;
 
@@ -18,7 +19,7 @@ test('formats token counts', () => {
 test('piped output is plain, one line per change', () => {
   const out = sink(false);
   const p = createProgress({ out });
-  p.onUsage({ key: 'a', output: 1200, estimated: true, status: 'Thinking' });
+  p.onUsage({ key: 'a', output: 1200, input: 0, estimated: true, status: 'Thinking' });
   p.onThinking({ key: 'a', text: 'A warm \x1b[31mpal', done: false });
   p.onThinking({ key: 'a', text: 'ette', done: false });
   p.onThinking({ key: 'a', text: '', done: true });
@@ -31,12 +32,12 @@ test('piped output is plain, one line per change', () => {
 test('a terminal gets two coloured lines, updated in place and never wrapped', () => {
   const out = sink(true);
   const p = createProgress({ out });
-  p.onUsage({ key: 'a', output: 3602, estimated: true, status: 'Thinking' });
+  p.onUsage({ key: 'a', output: 3602, input: 0, estimated: true, status: 'Thinking' });
   p.onThinking({ key: 'a', text: `First idea. Then ${'茶x'.repeat(100)}`, done: false });
-  p.onUsage({ key: 'b', output: 10, estimated: false, status: 'Writing index.html' });
+  p.onUsage({ key: 'b', output: 10, input: 0, estimated: false, status: 'Writing index.html' });
   out.text = '';
   p.stop();
-  const [a, b, rest] = out.text.split('\n');
+  const [a = '', b, rest] = out.text.split('\n');
   assert.match(a, /^\x1b\[2A\x1b\[91mA: Then 茶x.*… \| ~3\.6k tokens\x1b\[39m\x1b\[K$/);
   assert.equal(b, '\x1b[94mB: Writing index.html | 10 tokens\x1b[39m\x1b[K');
   assert.equal(rest, '');
@@ -47,7 +48,7 @@ test('a terminal gets two coloured lines, updated in place and never wrapped', (
 test('reports usage and thinking from partial messages, and keeps them out of the transcript', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tastetest-progress-'));
   const fake = path.join(dir, 'fake.mjs');
-  const ev = (event) => ({ type: 'stream_event', event });
+  const ev = (event: object) => ({ type: 'stream_event', event });
   const messages = [
     { type: 'system', subtype: 'init', skills: [], model: 'fake' },
     ev({ type: 'message_start', message: { usage: { input_tokens: 2, cache_creation_input_tokens: 100, cache_read_input_tokens: 50 } } }),
@@ -70,14 +71,14 @@ test('reports usage and thinking from partial messages, and keeps them out of th
   });
 
   const run = createRun({ prompt: 'x', skillsA: [], skillsB: [] });
-  const usage = [];
+  const usage: (Usage & { key: Key })[] = [];
   let thoughts = '';
   await runVariant(run, 'a', { onUsage: (u) => usage.push(u), onThinking: ({ text }) => { thoughts += text; } });
-  assert.equal(run.variants.a.status, 'done', run.variants.a.error);
+  assert.equal(run.variants.a.status, 'done', run.variants.a.error ?? '');
   assert.equal(thoughts, 'Hmm.');
   assert.ok(usage.some((u) => u.status === 'Thinking' && u.output === 40 && u.estimated));
   assert.deepEqual(usage.at(-1), { key: 'a', output: 75, input: 152, estimated: false, status: 'Writing index.html' });
-  const transcript = fs.readFileSync(transcriptPath(run.id, 'a'), 'utf8').trim().split('\n').map(JSON.parse);
+  const transcript = fs.readFileSync(transcriptPath(run.id, 'a'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { type: string });
   assert.deepEqual(transcript.map((m) => m.type), ['system', 'result']);
 });
 
@@ -98,5 +99,5 @@ test('still builds if Claude Code no longer knows the thinking flag', async (t) 
   assert.ok(buildArgs({}).includes('--thinking-display'));
   const run = createRun({ prompt: 'x', skillsA: [], skillsB: [] });
   await runVariant(run, 'a');
-  assert.equal(run.variants.a.status, 'done', run.variants.a.error);
+  assert.equal(run.variants.a.status, 'done', run.variants.a.error ?? '');
 });
