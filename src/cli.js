@@ -30,6 +30,7 @@ Options
       --budget <usd>     spending cap per side
       --timeout <min>    time limit per side (default 30)
       --allow-bash       let Claude run shell commands, unsandboxed, for skills with scripts
+      --force-skills     tell each side to open its skills before it starts
       --no-blind         show which side is which from the start
   -h, --help             show this help
   -v, --version          show the version
@@ -51,6 +52,7 @@ const OPTIONS = {
   budget: { type: 'string' },
   timeout: { type: 'string', default: '30' },
   'allow-bash': { type: 'boolean', default: false },
+  'force-skills': { type: 'boolean', default: false },
   'no-blind': { type: 'boolean', default: false },
   port: { type: 'string', default: '4321' },
   'no-open': { type: 'boolean', default: false },
@@ -106,6 +108,7 @@ async function compare(positionals, opts) {
     model: opts.model,
     effort: opts.effort,
     allowBash: opts['allow-bash'],
+    forceSkills: opts['force-skills'],
     maxBudgetUsd: opts.budget === undefined ? undefined : positive(opts.budget, '--budget'),
     timeoutMs: positive(opts.timeout, '--timeout') * 60_000,
   };
@@ -142,6 +145,12 @@ async function compare(positionals, opts) {
 
   const sides = Object.values(run.variants);
   for (const v of sides) if (v.error) console.log(paint(v.key, `\n${v.key.toUpperCase()} failed: ${v.error}`));
+  if (runOpts.forceSkills) {
+    for (const v of sides.filter((s) => s.status === 'done')) {
+      const unused = v.skills.map((s) => s.name).filter((name) => !v.usedSkills.includes(name));
+      if (unused.length) console.log(paint(v.key, `\n${v.key.toUpperCase()} was told to use ${unused.join(', ')} but never opened it`));
+    }
+  }
   if (abort.signal.aborted) {
     process.exitCode = 130;
     return;

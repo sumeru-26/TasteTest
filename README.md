@@ -43,7 +43,7 @@ Run `tastetest --help` for the model, effort, budget and timeout options.
 - **Same conditions.** Both sides run `claude -p` at the same time with the same prompt and flags. Your personal settings, plugins, skills and MCP servers are left out. So are `CLAUDE.md` files. A few of Claude Code's built-in skills can't be turned off, but they are the same on both sides. Because `~/.claude/settings.json` is ignored, set a custom API key or model through environment variables or `--model`.
 - **Blind by default.** Left and right are shuffled, and skills, time and cost stay hidden until you vote or reveal. Use `--no-blind` to skip this.
 - **No shell by default.** Claude can only read and write files and use skills. If a skill needs to run scripts, add `--allow-bash`; those commands run unsandboxed on your machine.
-- **Skills aren't forced.** Claude decides whether to use a skill, as it does normally. The results page tells you if a side never opened its skill, in which case the comparison says little about it.
+- **Skills aren't forced.** Claude decides whether to use a skill, as it does normally. The results page tells you if a side never opened its skill, in which case the comparison says little about it. Add `--force-skills` to tell each side to open its skills first. This tests how good a skill is rather than whether Claude picks it, but the two prompts then differ by that instruction.
 - **Saved runs.** Sites and transcripts are kept in `~/.tastetest/runs`. Set `TASTETEST_HOME` to move them.
 
 Each comparison runs two full Claude sessions against your plan or API key. One run is one sample, so repeat a prompt before drawing conclusions about a skill.

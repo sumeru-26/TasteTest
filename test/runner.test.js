@@ -170,3 +170,14 @@ test('findEntry prefers the root index, then the shallowest, then any page', () 
   add('index.html');
   assert.equal(findEntry(dir), 'index.html');
 });
+
+test('forceSkills names only that side\'s skills in its prompt', async () => {
+  const run = newRun();
+  process.env.FAKE_MODE = 'ok';
+  await Promise.all(['a', 'b'].map((key) => runVariant(run, key, { forceSkills: true })));
+  const [a, b] = [seen(run, 'a'), seen(run, 'b')];
+  assert.match(a.stdin, /open this skill with the Skill tool.*: demo\n/);
+  assert.doesNotMatch(b.stdin, /skill/i);
+  assert.equal(a.stdin.replace(/\nBefore anything else.*/, ''), b.stdin);
+  assert.deepEqual(a.argv, b.argv);
+});

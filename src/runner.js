@@ -6,9 +6,12 @@ import { folderName } from './skills.js';
 
 const TOOLS = ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Skill'];
 
-const wrapPrompt = (prompt) => `Build the website described below as a static site in the current directory.
+const forceLine = (names) => `
+Before anything else, open ${names.length > 1 ? 'each of these skills' : 'this skill'} with the Skill tool, then follow ${names.length > 1 ? 'them' : 'it'} while building: ${names.join(', ')}`;
+
+const wrapPrompt = (prompt, forced = []) => `Build the website described below as a static site in the current directory.
 Put index.html at the root. It must work when opened directly in a browser, with no build step.
-Nobody is available to answer questions, so make reasonable choices and finish the site.
+Nobody is available to answer questions, so make reasonable choices and finish the site.${forced.length ? forceLine(forced) : ''}
 
 ${prompt}`;
 
@@ -176,7 +179,7 @@ function createMeter(workspace, { onUsage, onThinking }) {
 
 /** Runs one side. Failures end up in the variant's status and error, not as a rejection. */
 export async function runVariant(run, key, {
-  timeoutMs, signal, onEvent = () => {}, onUsage = () => {}, onThinking = () => {}, ...flags
+  timeoutMs, signal, forceSkills = false, onEvent = () => {}, onUsage = () => {}, onThinking = () => {}, ...flags
 } = {}) {
   const variant = run.variants[key];
   Object.assign(variant, { status: 'running', error: null, usedSkills: [], entry: null });
@@ -189,7 +192,7 @@ export async function runVariant(run, key, {
       onThinking: (e) => onThinking({ key, ...e }),
     });
     const start = (extra) => runClaude({
-      run, variant, workspace, flags: { ...flags, ...extra }, timeoutMs, signal, meter, emit: (text) => onEvent({ key, text }),
+      run, variant, workspace, flags: { ...flags, ...extra }, forceSkills, timeoutMs, signal, meter, emit: (text) => onEvent({ key, text }),
     });
     await start().catch((err) => {
       // The flag is undocumented, so a future Claude Code may reject it. Build without live thinking then.
@@ -206,7 +209,7 @@ export async function runVariant(run, key, {
   saveRun(run);
 }
 
-function runClaude({ run, variant, workspace, flags, timeoutMs, signal, meter, emit }) {
+function runClaude({ run, variant, workspace, flags, forceSkills, timeoutMs, signal, meter, emit }) {
   const { command, prefix } = findClaude();
   if (signal?.aborted) throw new Error('Stopped before it finished');
 
@@ -271,7 +274,7 @@ function runClaude({ run, variant, workspace, flags, timeoutMs, signal, meter, e
     let stderr = '';
     child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr = (stderr + chunk).slice(-2000); });
     child.stdin.on('error', () => {});
-    child.stdin.end(wrapPrompt(run.prompt));
+    child.stdin.end(wrapPrompt(run.prompt, forceSkills ? [...installed.keys()] : []));
 
     let settled = false;
     const settle = (code, spawnError) => {
