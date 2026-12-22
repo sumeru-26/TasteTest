@@ -17,7 +17,7 @@ const lastSentence = (text) => clean(text).split(/(?<=[.!?])\s+/).at(-1);
 
 // A line that wraps would break the in-place update, so count wide characters as two columns.
 const charWidth = (c) => (c.codePointAt(0) >= 0x1100 ? 2 : 1);
-function fit(text, columns) {
+export function fit(text, columns) {
   const chars = [...text];
   if (chars.reduce((n, c) => n + charWidth(c), 0) <= columns) return text;
   let kept = '';

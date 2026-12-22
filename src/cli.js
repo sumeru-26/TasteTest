@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 import { spawn } from 'node:child_process';
-import { createInterface } from 'node:readline';
 import { createRun, listRuns, loadRun, runDir, workspaceDir } from './store.js';
 import { discoverSkills, installSkills, resolveSkill } from './skills.js';
 import { runVariant } from './runner.js';
+import { describeSettings, editSettings, loadSettings, positive } from './settings.js';
+import { ask } from './terminal.js';
 import { createProgress, paint } from './progress.js';
 import { ensureServer, stopServer } from './background.js';
 
@@ -15,20 +16,22 @@ Usage
   tastetest view [run-id]                      open the results (newest run by default)
   tastetest stop                               stop the results site
   tastetest list                               list past runs
+  tastetest settings                           set the model, effort, budget and timeout
   tastetest skills                             list skills you can test by name
 
 A skill is a name from "tastetest skills" or a path to a folder with a SKILL.md.
 Repeat --a/--b, or separate with commas, to test several together. Leave one
 side out to compare against no skills. Leave the prompt out to be asked for it.
 
-Options
+Options (model, effort, budget and timeout override your saved settings)
   -a, --a <skill>        skill for side A
   -b, --b <skill>        skill for side B
   -f, --file <path>      read the prompt from a file
-  -m, --model <model>    model for both sides
-      --effort <level>   effort for both sides (low, medium, high, xhigh, max)
-      --budget <usd>     spending cap per side
-      --timeout <min>    time limit per side (default 30)
+  -m, --model <model>    model for both sides, or "default"
+      --effort <level>   effort for both sides (low, medium, high, xhigh, max),
+                         or "default"
+      --budget <usd>     spending cap per side, or "none"
+      --timeout <min>    time limit per side, or "none" (default 30)
       --allow-bash       let Claude run shell commands, unsandboxed, for skills with scripts
       --force-skills     tell each side to open its skills before it starts
       --no-blind         show which side is which from the start
@@ -50,7 +53,7 @@ const OPTIONS = {
   model: { type: 'string', short: 'm' },
   effort: { type: 'string' },
   budget: { type: 'string' },
-  timeout: { type: 'string', default: '30' },
+  timeout: { type: 'string' },
   'allow-bash': { type: 'boolean', default: false },
   'force-skills': { type: 'boolean', default: false },
   'no-blind': { type: 'boolean', default: false },
@@ -60,10 +63,12 @@ const OPTIONS = {
   version: { type: 'boolean', short: 'v' },
 };
 
-function positive(value, flag) {
-  const n = Number(value);
-  if (!Number.isFinite(n) || n <= 0) throw new Error(`${flag} must be a positive number, got "${value}"`);
-  return n;
+// A flag beats the saved setting; "default" or "none" clears it for one run.
+function withSaved(opts) {
+  const saved = loadSettings();
+  const number = (key) => (opts[key] === undefined ? saved[key] : opts[key] === 'none' ? null : positive(opts[key], `--${key}`));
+  const name = (key) => (opts[key] === undefined ? saved[key] : opts[key] === 'default' ? null : opts[key]);
+  return { model: name('model'), effort: name('effort'), budget: number('budget'), timeout: number('timeout') };
 }
 
 function parsePort(value) {
@@ -83,6 +88,7 @@ export async function main(argv) {
   const [command, ...rest] = positionals;
   if (!opts.file) {
     if (command === 'list' && !rest.length) return printRuns();
+    if (command === 'settings' && !rest.length) return editSettings();
     if (command === 'stop' && !rest.length) return stop();
     if (command === 'skills' && !rest.length) return printSkills();
     if (command === 'view' && rest.length < 2) {
@@ -104,17 +110,19 @@ async function compare(positionals, opts) {
   if (identity(skillsA) === identity(skillsB)) {
     throw new Error('Both sides have the same skills. Use --a and --b to make them differ');
   }
+  const settings = withSaved(opts);
   const runOpts = {
-    model: opts.model,
-    effort: opts.effort,
+    model: settings.model,
+    effort: settings.effort,
     allowBash: opts['allow-bash'],
     forceSkills: opts['force-skills'],
-    maxBudgetUsd: opts.budget === undefined ? undefined : positive(opts.budget, '--budget'),
-    timeoutMs: positive(opts.timeout, '--timeout') * 60_000,
+    maxBudgetUsd: settings.budget,
+    timeoutMs: settings.timeout && settings.timeout * 60_000,
   };
 
   // Asked last, so a mistyped skill or option fails before the user writes a prompt.
-  const prompt = (opts.file ? fs.readFileSync(opts.file, 'utf8') : positionals[0] ?? await askPrompt()).trim();
+  const prompt = (opts.file ? fs.readFileSync(opts.file, 'utf8') : positionals[0] ?? await ask('Prompt: '))?.trim();
+  if (prompt === undefined) throw new Error('No prompt given');
   if (!prompt) throw new Error('The prompt is empty');
 
   const run = createRun({ prompt, skillsA, skillsB, blind: !opts['no-blind'] });
@@ -127,7 +135,7 @@ async function compare(positionals, opts) {
   }
 
   const names = (skills) => skills.map((s) => s.name).join(', ') || 'no skills';
-  console.log(`Run ${run.id}\n${paint('a', `A: ${names(skillsA)}`)}\n${paint('b', `B: ${names(skillsB)}`)}\n`);
+  console.log(`Run ${run.id}\n${paint('a', `A: ${names(skillsA)}`)}\n${paint('b', `B: ${names(skillsB)}`)}\n${describeSettings(settings).join(' | ')}\n`);
 
   const abort = new AbortController();
   const progress = createProgress();
@@ -157,21 +165,6 @@ async function compare(positionals, opts) {
   }
   if (sides.every((v) => v.status === 'failed')) throw new Error('Both sides failed, so there is nothing to compare');
   console.log(`\nCompare them with: tastetest view ${run.id}`);
-}
-
-function askPrompt() {
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  return new Promise((resolve, reject) => {
-    rl.on('SIGINT', () => {
-      console.log();
-      process.exit(130);
-    });
-    rl.on('close', () => reject(new Error('No prompt given')));
-    rl.question('Prompt: ', (answer) => {
-      resolve(answer);
-      rl.close();
-    });
-  });
 }
 
 async function serve(id, opts) {

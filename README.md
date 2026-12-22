@@ -27,6 +27,7 @@ tastetest --a frontend-design
 tastetest -f prompt.md --a skill-one,skill-two --b skill-three
 
 tastetest skills          # skills you can use by name
+tastetest settings        # set the model, effort, budget and timeout
 tastetest list            # past runs
 tastetest view [run-id]   # open results, newest run by default
 tastetest stop            # stop the results site
@@ -35,6 +36,8 @@ tastetest stop            # stop the results site
 While the sites are being built, the terminal shows one line per side, A in red and B in blue, with Claude's current thought or action and the tokens it has written so far. This can hint at which site is which. Colours are left out when the output is piped or `NO_COLOR` is set.
 
 When both sites are built, run `tastetest view` to compare them. The results site runs in the background, so you get your terminal back. It stays up until you run `tastetest stop`.
+
+`tastetest settings` saves your defaults to `~/.tastetest/settings.json`. Flags such as `--model` override them for one run; use `--budget none` or `--timeout none` to lift a saved limit.
 
 Run `tastetest --help` for the model, effort, budget and timeout options.
 
