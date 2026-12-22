@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import { createRun, listRuns, loadRun, runDir, workspaceDir } from './store.js';
 import { discoverSkills, installSkills, resolveSkill } from './skills.js';
 import { runVariant } from './runner.js';
@@ -18,7 +19,7 @@ Usage
 
 A skill is a name from "tastetest skills" or a path to a folder with a SKILL.md.
 Repeat --a/--b, or separate with commas, to test several together. Leave one
-side out to compare against no skills.
+side out to compare against no skills. Leave the prompt out to be asked for it.
 
 Options
   -a, --a <skill>        skill for side A
@@ -75,7 +76,7 @@ export async function main(argv) {
     const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     return console.log(pkg.version);
   }
-  if (opts.help || (!positionals.length && !opts.file)) return console.log(HELP);
+  if (opts.help || (!positionals.length && !opts.file && !opts.a.length && !opts.b.length)) return console.log(HELP);
 
   const [command, ...rest] = positionals;
   if (!opts.file) {
@@ -93,9 +94,6 @@ export async function main(argv) {
 async function compare(positionals, opts) {
   if (opts.file && positionals.length) throw new Error('Give the prompt as text or with --file, not both');
   if (positionals.length > 1) throw new Error('Put the prompt in quotes so it arrives as one argument');
-  const prompt = (opts.file ? fs.readFileSync(opts.file, 'utf8') : positionals[0]).trim();
-  if (!prompt) throw new Error('The prompt is empty');
-
   const resolveSet = (specs) =>
     specs.flatMap((s) => s.split(',')).map((s) => s.trim()).filter(Boolean).map((s) => resolveSkill(s));
   const skillsA = resolveSet(opts.a);
@@ -111,6 +109,10 @@ async function compare(positionals, opts) {
     maxBudgetUsd: opts.budget === undefined ? undefined : positive(opts.budget, '--budget'),
     timeoutMs: positive(opts.timeout, '--timeout') * 60_000,
   };
+
+  // Asked last, so a mistyped skill or option fails before the user writes a prompt.
+  const prompt = (opts.file ? fs.readFileSync(opts.file, 'utf8') : positionals[0] ?? await askPrompt()).trim();
+  if (!prompt) throw new Error('The prompt is empty');
 
   const run = createRun({ prompt, skillsA, skillsB, blind: !opts['no-blind'] });
   try {
@@ -146,6 +148,21 @@ async function compare(positionals, opts) {
   }
   if (sides.every((v) => v.status === 'failed')) throw new Error('Both sides failed, so there is nothing to compare');
   console.log(`\nCompare them with: tastetest view ${run.id}`);
+}
+
+function askPrompt() {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  return new Promise((resolve, reject) => {
+    rl.on('SIGINT', () => {
+      console.log();
+      process.exit(130);
+    });
+    rl.on('close', () => reject(new Error('No prompt given')));
+    rl.question('Prompt: ', (answer) => {
+      resolve(answer);
+      rl.close();
+    });
+  });
 }
 
 async function serve(id, opts) {

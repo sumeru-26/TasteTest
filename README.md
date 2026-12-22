@@ -20,6 +20,9 @@ tastetest "a landing page for a neighbourhood bakery" --a frontend-design
 # two skills against each other, by name or by folder
 tastetest "a portfolio for a ceramicist" --a frontend-design --b ./my-skill
 
+# leave the prompt out to be asked for it
+tastetest --a frontend-design
+
 # sets of skills
 tastetest -f prompt.md --a skill-one,skill-two --b skill-three
 
