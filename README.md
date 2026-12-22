@@ -20,8 +20,8 @@ tastetest "a landing page for a neighbourhood bakery" --a frontend-design
 # two skills against each other, by name or by folder
 tastetest "a portfolio for a ceramicist" --a frontend-design --b ./my-skill
 
-# leave the prompt out to be asked for it
-tastetest --a frontend-design
+# or be asked for the prompt and pick each side's skills from a list
+tastetest
 
 # sets of skills
 tastetest -f prompt.md --a skill-one,skill-two --b skill-three
@@ -36,6 +36,8 @@ tastetest stop            # stop the results site
 While the sites are being built, the terminal shows one line per side, A in red and B in blue, with Claude's current thought or action and the tokens it has written so far. This can hint at which site is which. Colours are left out when the output is piped or `NO_COLOR` is set.
 
 When both sites are built, run `tastetest view` to compare them. The results site runs in the background, so you get your terminal back. It stays up until you run `tastetest stop`.
+
+In the skill lists, Enter checks or unchecks a skill, **Specify path** adds one from a folder, and **Done** moves on. A side with nothing checked runs without skills.
 
 `tastetest settings` saves your defaults to `~/.tastetest/settings.json`. Flags such as `--model` override them for one run; use `--budget none` or `--timeout none` to lift a saved limit.
 

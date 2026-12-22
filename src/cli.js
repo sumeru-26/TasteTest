@@ -2,9 +2,10 @@ import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 import { spawn } from 'node:child_process';
 import { createRun, listRuns, loadRun, runDir, workspaceDir } from './store.js';
-import { discoverSkills, installSkills, resolveSkill } from './skills.js';
+import { discoverSkills, installSkills, resolveSkill, sameSkills } from './skills.js';
 import { runVariant } from './runner.js';
 import { describeSettings, editSettings, loadSettings, positive } from './settings.js';
+import { pickSkills } from './picker.js';
 import { ask } from './terminal.js';
 import { createProgress, paint } from './progress.js';
 import { ensureServer, stopServer } from './background.js';
@@ -12,7 +13,8 @@ import { ensureServer, stopServer } from './background.js';
 const HELP = `tastetest: A/B test Claude Code skills
 
 Usage
-  tastetest <prompt> --a <skill> --b <skill>   build two sites to compare
+  tastetest                                    build two sites, asking for the prompt and skills
+  tastetest <prompt> --a <skill> --b <skill>   the same without being asked
   tastetest view [run-id]                      open the results (newest run by default)
   tastetest stop                               stop the results site
   tastetest list                               list past runs
@@ -21,7 +23,7 @@ Usage
 
 A skill is a name from "tastetest skills" or a path to a folder with a SKILL.md.
 Repeat --a/--b, or separate with commas, to test several together. Leave one
-side out to compare against no skills. Leave the prompt out to be asked for it.
+side out to compare against no skills. Leave both out to pick from a list.
 
 Options (model, effort, budget and timeout override your saved settings)
   -a, --a <skill>        skill for side A
@@ -83,7 +85,7 @@ export async function main(argv) {
     const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     return console.log(pkg.version);
   }
-  if (opts.help || (!positionals.length && !opts.file && !opts.a.length && !opts.b.length)) return console.log(HELP);
+  if (opts.help || (!argv.length && !process.stdin.isTTY)) return console.log(HELP);
 
   const [command, ...rest] = positionals;
   if (!opts.file) {
@@ -104,10 +106,10 @@ async function compare(positionals, opts) {
   if (positionals.length > 1) throw new Error('Put the prompt in quotes so it arrives as one argument');
   const resolveSet = (specs) =>
     specs.flatMap((s) => s.split(',')).map((s) => s.trim()).filter(Boolean).map((s) => resolveSkill(s));
-  const skillsA = resolveSet(opts.a);
-  const skillsB = resolveSet(opts.b);
-  const identity = (skills) => skills.map((s) => s.source).sort().join('\n');
-  if (identity(skillsA) === identity(skillsB)) {
+  // With neither side given, ask. With one, the other has no skills.
+  const askSkills = !opts.a.length && !opts.b.length && process.stdin.isTTY && process.stdout.isTTY;
+  const given = { a: resolveSet(opts.a), b: resolveSet(opts.b) };
+  if (!askSkills && sameSkills(given.a, given.b)) {
     throw new Error('Both sides have the same skills. Use --a and --b to make them differ');
   }
   const settings = withSaved(opts);
@@ -124,6 +126,8 @@ async function compare(positionals, opts) {
   const prompt = (opts.file ? fs.readFileSync(opts.file, 'utf8') : positionals[0] ?? await ask('Prompt: '))?.trim();
   if (prompt === undefined) throw new Error('No prompt given');
   if (!prompt) throw new Error('The prompt is empty');
+
+  const { a: skillsA, b: skillsB } = askSkills ? await pickSkills() : given;
 
   const run = createRun({ prompt, skillsA, skillsB, blind: !opts['no-blind'] });
   try {

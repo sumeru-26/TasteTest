@@ -26,17 +26,25 @@ export function ask(question, { input = process.stdin, output = process.stdout }
   });
 }
 
-/** Arrow-key menu, erased once answered. Resolves to the chosen index, or null for Esc. */
-export function select(title, options, { index = 0, input = process.stdin, output = process.stdout } = {}) {
+/** Arrow-key menu, scrolled if it is taller than the terminal and erased once answered. Resolves to the chosen index, or null for Esc. */
+export function select(title, options, { index = 0, hint = 'Up/Down to move, Enter to select, Esc to go back', input = process.stdin, output = process.stdout } = {}) {
   const width = (output.columns || 80) - 1;
-  const hint = 'Up/Down to move, Enter to select, Esc to go back';
-  const height = options.length + 3;
+  // Title, blank line, hint and the cursor's own line, plus two "more" lines when scrolling.
+  const rows = output.rows || 24;
+  const scrolls = options.length > rows - 4;
+  const visible = scrolls ? Math.max(rows - 6, 1) : options.length;
+  const height = visible + (scrolls ? 5 : 3);
+  const more = (n, where) => (scrolls ? [n ? `\x1b[2m  ${n} more ${where}\x1b[0m` : ''] : []);
+  const top = () => Math.min(Math.max(index - Math.floor(visible / 2), 0), options.length - visible);
   const draw = () => output.write([
-    fit(title, width),
-    ...options.map((o, i) => {
+    `${fit(title, width)}\x1b[0m`,
+    ...more(top(), 'above'),
+    ...options.slice(top(), top() + visible).map((o, n) => {
+      const i = top() + n;
       const line = fit(`${i === index ? '>' : ' '} ${o}`, width);
       return i === index ? `\x1b[1;36m${line}\x1b[0m` : line;
     }),
+    ...more(options.length - top() - visible, 'below'),
     '', `\x1b[2m${fit(hint, width)}\x1b[0m`,
   ].map((line) => `${line}\x1b[K\n`).join(''));
 

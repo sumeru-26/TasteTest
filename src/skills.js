@@ -62,12 +62,22 @@ function skillAt(spec, cwd) {
 }
 
 /** @returns {import('./store.js').SkillRef} */
+export function skillFromPath(spec, cwd = process.cwd()) {
+  const skill = skillAt(spec, cwd);
+  if (!skill) throw new Error(`No SKILL.md found at ${spec}`);
+  return skill;
+}
+
+export const sameSkills = (a, b) => {
+  const identity = (skills) => skills.map((s) => s.source).sort().join('\n');
+  return identity(a) === identity(b);
+};
+
+/** @returns {import('./store.js').SkillRef} */
 export function resolveSkill(spec, opts = {}) {
   const cwd = opts.cwd ?? process.cwd();
   if (/[\\/]|^[.~]/.test(spec) || path.isAbsolute(spec)) {
-    const skill = skillAt(spec, cwd);
-    if (!skill) throw new Error(`No SKILL.md found at ${spec}`);
-    return skill;
+    return skillFromPath(spec, cwd);
   }
   const skills = discoverSkills(opts);
   let matches = skills.filter((s) => s.name === spec);
@@ -102,7 +112,8 @@ function copyDir(from, to, ancestors = []) {
   }
 }
 
-export function installSkills(skills, workspace) {
+/** Pairs each skill with its install folder; throws if two would share one. */
+export function planInstall(skills) {
   const targets = new Map();
   for (const skill of skills) {
     const folder = folderName(skill.name);
@@ -112,7 +123,11 @@ export function installSkills(skills, workspace) {
     }
     targets.set(folder.toLowerCase(), { skill, folder });
   }
-  for (const { skill, folder } of targets.values()) {
+  return [...targets.values()];
+}
+
+export function installSkills(skills, workspace) {
+  for (const { skill, folder } of planInstall(skills)) {
     copyDir(skill.source, path.join(workspace, '.claude', 'skills', folder));
   }
 }
