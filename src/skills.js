@@ -1,0 +1,118 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const SKIP_COPY = new Set(['.git', 'node_modules']);
+const configDir = () => process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+const isSkill = (dir) => fs.statSync(path.join(dir, 'SKILL.md'), { throwIfNoEntry: false })?.isFile() ?? false;
+
+function readJson(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+}
+
+// Synced skills sit a few folders deep, next to dot folders holding stale copies.
+function skillFolders(root, depth = 3) {
+  let entries;
+  try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { return []; }
+  return entries
+    .filter((e) => !e.name.startsWith('.') && e.name !== 'node_modules' && (e.isDirectory() || e.isSymbolicLink()))
+    .map((e) => path.join(root, e.name))
+    .sort()
+    .flatMap((dir) => (isSkill(dir) ? [dir] : depth > 1 ? skillFolders(dir, depth - 1) : []));
+}
+
+function isInside(child, parent) {
+  const rel = path.relative(parent, child);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+function pluginSkills(claudeDir, cwd) {
+  const installed = readJson(path.join(claudeDir, 'plugins', 'installed_plugins.json'))?.plugins ?? {};
+  return Object.entries(installed).flatMap(([id, installs]) => {
+    const plugin = id.replace(/@[^@]*$/, '');
+    return [installs].flat()
+      .filter((i) => i?.installPath && (!i.projectPath || isInside(cwd, i.projectPath)))
+      .flatMap(({ installPath }) => {
+        const extra = readJson(path.join(installPath, '.claude-plugin', 'plugin.json'))?.skills ?? [];
+        const roots = ['skills', ...[extra].flat().filter((p) => typeof p === 'string')];
+        const found = roots.map((r) => path.resolve(installPath, r))
+          .flatMap((dir) => (isSkill(dir) ? [dir] : skillFolders(dir, 1)))
+          .map((source) => ({ name: `${plugin}:${path.basename(source)}`, source, origin: 'plugin' }));
+        if (isSkill(installPath)) found.push({ name: `${plugin}:${plugin}`, source: installPath, origin: 'plugin' });
+        return found;
+      });
+  });
+}
+
+/** Installed skills; when a name appears twice, the first source (project, personal, plugin) wins. */
+export function discoverSkills({ cwd = process.cwd(), claudeDir = configDir() } = {}) {
+  const from = (root, origin) => skillFolders(root).map((source) => ({ name: path.basename(source), source, origin }));
+  const seen = new Set();
+  return [
+    ...from(path.resolve(cwd, '.claude', 'skills'), 'project'),
+    ...from(path.resolve(claudeDir, 'skills'), 'personal'),
+    ...pluginSkills(path.resolve(claudeDir), path.resolve(cwd)),
+  ].filter(({ name }) => !seen.has(name) && seen.add(name));
+}
+
+function skillAt(spec, cwd) {
+  let dir = path.resolve(cwd, spec.replace(/^~(?=$|[\\/])/, () => os.homedir()));
+  if (path.basename(dir).toLowerCase() === 'skill.md') dir = path.dirname(dir);
+  return isSkill(dir) ? { name: path.basename(dir), source: dir } : null;
+}
+
+/** @returns {import('./store.js').SkillRef} */
+export function resolveSkill(spec, opts = {}) {
+  const cwd = opts.cwd ?? process.cwd();
+  if (/[\\/]|^[.~]/.test(spec) || path.isAbsolute(spec)) {
+    const skill = skillAt(spec, cwd);
+    if (!skill) throw new Error(`No SKILL.md found at ${spec}`);
+    return skill;
+  }
+  const skills = discoverSkills(opts);
+  let matches = skills.filter((s) => s.name === spec);
+  if (!matches.length) matches = skills.filter((s) => s.name.split(':')[1] === spec);
+  if (matches.length > 1) {
+    throw new Error(`"${spec}" is ambiguous. Use one of: ${matches.map((s) => s.name).join(', ')}`);
+  }
+  const match = matches[0] ?? skillAt(spec, cwd);
+  if (!match) {
+    throw new Error(`Skill "${spec}" not found. Run "tastetest skills" to list installed skills, or pass a path to a skill folder`);
+  }
+  return { name: match.name, source: match.source };
+}
+
+/** Folder a skill is installed under, which is also the name Claude Code reports for it. */
+export function folderName(name) {
+  const safe = name.split(':').pop().replace(/[^\w.-]+/g, '-').replace(/^[.-]+|[.-]+$/g, '');
+  if (!safe) throw new Error(`Skill name "${name}" can't be used as a folder name`);
+  return safe;
+}
+
+function copyDir(from, to, ancestors = []) {
+  const real = fs.realpathSync(from);
+  if (ancestors.includes(real)) return;
+  fs.mkdirSync(to, { recursive: true });
+  for (const name of fs.readdirSync(from)) {
+    if (SKIP_COPY.has(name)) continue;
+    const src = path.join(from, name);
+    const stat = fs.statSync(src, { throwIfNoEntry: false });
+    if (stat?.isDirectory()) copyDir(src, path.join(to, name), [...ancestors, real]);
+    else if (stat?.isFile()) fs.copyFileSync(src, path.join(to, name));
+  }
+}
+
+export function installSkills(skills, workspace) {
+  const targets = new Map();
+  for (const skill of skills) {
+    const folder = folderName(skill.name);
+    const clash = targets.get(folder.toLowerCase());
+    if (clash) {
+      throw new Error(`"${clash.skill.name}" and "${skill.name}" would both install as "${folder}". Test them on different sides`);
+    }
+    targets.set(folder.toLowerCase(), { skill, folder });
+  }
+  for (const { skill, folder } of targets.values()) {
+    copyDir(skill.source, path.join(workspace, '.claude', 'skills', folder));
+  }
+}

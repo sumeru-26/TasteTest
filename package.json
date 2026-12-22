@@ -1,0 +1,11 @@
+{
+  "name": "tastetest",
+  "version": "0.1.0",
+  "description": "A/B test Claude Code skills: same prompt, two skill sets, compared side by side",
+  "type": "module",
+  "bin": { "tastetest": "bin/tastetest.js" },
+  "files": ["bin", "src", "public"],
+  "scripts": { "test": "node --test" },
+  "engines": { "node": ">=20" },
+  "license": "MIT"
+}

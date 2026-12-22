@@ -1,0 +1,188 @@
+import fs from 'node:fs';
+import { parseArgs } from 'node:util';
+import { spawn } from 'node:child_process';
+import { createRun, listRuns, loadRun, runDir, workspaceDir } from './store.js';
+import { discoverSkills, installSkills, resolveSkill } from './skills.js';
+import { runVariant } from './runner.js';
+import { createProgress, paint } from './progress.js';
+import { ensureServer, stopServer } from './background.js';
+
+const HELP = `tastetest: A/B test Claude Code skills
+
+Usage
+  tastetest <prompt> --a <skill> --b <skill>   build two sites to compare
+  tastetest view [run-id]                      open the results (newest run by default)
+  tastetest stop                               stop the results site
+  tastetest list                               list past runs
+  tastetest skills                             list skills you can test by name
+
+A skill is a name from "tastetest skills" or a path to a folder with a SKILL.md.
+Repeat --a/--b, or separate with commas, to test several together. Leave one
+side out to compare against no skills.
+
+Options
+  -a, --a <skill>        skill for side A
+  -b, --b <skill>        skill for side B
+  -f, --file <path>      read the prompt from a file
+  -m, --model <model>    model for both sides
+      --effort <level>   effort for both sides (low, medium, high, xhigh, max)
+      --budget <usd>     spending cap per side
+      --timeout <min>    time limit per side (default 30)
+      --allow-bash       let Claude run shell commands, unsandboxed, for skills with scripts
+      --no-blind         show which side is which from the start
+  -h, --help             show this help
+  -v, --version          show the version
+
+Options for view
+      --port <port>      port for the results site (default 4321)
+      --no-open          don't open the browser
+
+Example
+  tastetest "a landing page for a neighbourhood bakery" --a frontend-design
+`;
+
+const OPTIONS = {
+  a: { type: 'string', short: 'a', multiple: true, default: [] },
+  b: { type: 'string', short: 'b', multiple: true, default: [] },
+  file: { type: 'string', short: 'f' },
+  model: { type: 'string', short: 'm' },
+  effort: { type: 'string' },
+  budget: { type: 'string' },
+  timeout: { type: 'string', default: '30' },
+  'allow-bash': { type: 'boolean', default: false },
+  'no-blind': { type: 'boolean', default: false },
+  port: { type: 'string', default: '4321' },
+  'no-open': { type: 'boolean', default: false },
+  help: { type: 'boolean', short: 'h' },
+  version: { type: 'boolean', short: 'v' },
+};
+
+function positive(value, flag) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) throw new Error(`${flag} must be a positive number, got "${value}"`);
+  return n;
+}
+
+function parsePort(value) {
+  const n = Number(value);
+  if (!/^\d+$/.test(value) || n > 65535) throw new Error(`--port must be between 0 and 65535, got "${value}"`);
+  return n;
+}
+
+export async function main(argv) {
+  const { values: opts, positionals } = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true });
+  if (opts.version) {
+    const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    return console.log(pkg.version);
+  }
+  if (opts.help || (!positionals.length && !opts.file)) return console.log(HELP);
+
+  const [command, ...rest] = positionals;
+  if (!opts.file) {
+    if (command === 'list' && !rest.length) return printRuns();
+    if (command === 'stop' && !rest.length) return stop();
+    if (command === 'skills' && !rest.length) return printSkills();
+    if (command === 'view' && rest.length < 2) {
+      if (rest[0]) loadRun(rest[0]);
+      return serve(rest[0], opts);
+    }
+  }
+  return compare(positionals, opts);
+}
+
+async function compare(positionals, opts) {
+  if (opts.file && positionals.length) throw new Error('Give the prompt as text or with --file, not both');
+  if (positionals.length > 1) throw new Error('Put the prompt in quotes so it arrives as one argument');
+  const prompt = (opts.file ? fs.readFileSync(opts.file, 'utf8') : positionals[0]).trim();
+  if (!prompt) throw new Error('The prompt is empty');
+
+  const resolveSet = (specs) =>
+    specs.flatMap((s) => s.split(',')).map((s) => s.trim()).filter(Boolean).map((s) => resolveSkill(s));
+  const skillsA = resolveSet(opts.a);
+  const skillsB = resolveSet(opts.b);
+  const identity = (skills) => skills.map((s) => s.source).sort().join('\n');
+  if (identity(skillsA) === identity(skillsB)) {
+    throw new Error('Both sides have the same skills. Use --a and --b to make them differ');
+  }
+  const runOpts = {
+    model: opts.model,
+    effort: opts.effort,
+    allowBash: opts['allow-bash'],
+    maxBudgetUsd: opts.budget === undefined ? undefined : positive(opts.budget, '--budget'),
+    timeoutMs: positive(opts.timeout, '--timeout') * 60_000,
+  };
+
+  const run = createRun({ prompt, skillsA, skillsB, blind: !opts['no-blind'] });
+  try {
+    installSkills(skillsA, workspaceDir(run.id, 'a'));
+    installSkills(skillsB, workspaceDir(run.id, 'b'));
+  } catch (err) {
+    fs.rmSync(runDir(run.id), { recursive: true, force: true });
+    throw err;
+  }
+
+  const names = (skills) => skills.map((s) => s.name).join(', ') || 'no skills';
+  console.log(`Run ${run.id}\n${paint('a', `A: ${names(skillsA)}`)}\n${paint('b', `B: ${names(skillsB)}`)}\n`);
+
+  const abort = new AbortController();
+  const progress = createProgress();
+  const onInterrupt = () => {
+    progress.log('Stopping both sides...');
+    abort.abort();
+  };
+  process.once('SIGINT', onInterrupt);
+  await Promise.all(['a', 'b'].map(async (key) => {
+    await runVariant(run, key, { ...runOpts, ...progress, signal: abort.signal });
+    progress.finish(run.variants[key]);
+  }));
+  process.removeListener('SIGINT', onInterrupt);
+  progress.stop();
+
+  const sides = Object.values(run.variants);
+  for (const v of sides) if (v.error) console.log(paint(v.key, `\n${v.key.toUpperCase()} failed: ${v.error}`));
+  if (abort.signal.aborted) {
+    process.exitCode = 130;
+    return;
+  }
+  if (sides.every((v) => v.status === 'failed')) throw new Error('Both sides failed, so there is nothing to compare');
+  console.log(`\nCompare them with: tastetest view ${run.id}`);
+}
+
+async function serve(id, opts) {
+  const port = parsePort(opts.port);
+  const server = await ensureServer(port);
+  const url = id ? new URL(`/runs/${id}`, server.url).href : server.url;
+  console.log(`\nResults: ${url}\nRunning in the background. Stop it with: tastetest stop`);
+  if (!opts['no-open']) openBrowser(url);
+}
+
+async function stop() {
+  console.log((await stopServer()) ? 'Stopped the results site.' : 'The results site is not running.');
+}
+
+function openBrowser(url) {
+  const [cmd, args] =
+    process.platform === 'win32' ? ['rundll32', ['url.dll,FileProtocolHandler', url]]
+    : process.platform === 'darwin' ? ['open', [url]]
+    : ['xdg-open', [url]];
+  // The URL is already printed, so a missing opener is not an error.
+  spawn(cmd, args, { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
+}
+
+function printRuns() {
+  const runs = listRuns();
+  if (!runs.length) return console.log('No runs yet. Start one with: tastetest "<prompt>" --a <skill>');
+  for (const run of runs) {
+    const prompt = run.prompt.replace(/\s+/g, ' ');
+    const winner = !run.vote ? 'no vote' : run.vote === 'tie' ? 'tie'
+      : `won by ${run.variants[run.vote].skills.map((s) => s.name).join(', ') || 'no skills'}`;
+    console.log(`${run.id}  ${prompt.length > 50 ? `${prompt.slice(0, 49)}…` : prompt}  (${winner})`);
+  }
+}
+
+function printSkills() {
+  const skills = discoverSkills();
+  if (!skills.length) return console.log('No installed skills found. You can still pass a path to a skill folder.');
+  const width = Math.max(...skills.map((s) => s.name.length));
+  for (const s of skills) console.log(`${s.name.padEnd(width)}  ${s.origin}`);
+}

@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>tastetest</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='1' y='2' width='6' height='12' rx='1' fill='%238a1c52'/%3E%3Crect x='9' y='2' width='6' height='12' rx='1' fill='%23c98aa8'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/">tastetest</a>
+    <button type="button" id="open-runs" class="quiet" hidden>Past runs</button>
+  </header>
+
+  <main id="message" class="message" hidden>
+    <h1 id="message-title"></h1>
+    <p id="message-text"></p>
+    <pre id="message-command" hidden tabindex="0"><code></code></pre>
+  </main>
+
+  <main id="run" hidden>
+    <div class="brief">
+      <h1 id="prompt"></h1>
+      <button type="button" id="prompt-toggle" class="quiet" aria-expanded="false" aria-controls="prompt" hidden>Show full prompt</button>
+    </div>
+
+    <div class="tools">
+      <fieldset class="switch" id="view-switch">
+        <legend class="sr-only">Sites shown</legend>
+        <label><input type="radio" name="view" value="both" checked><span>Both <kbd>3</kbd></span></label>
+        <label><input type="radio" name="view" value="left"><span>Left <kbd>1</kbd></span></label>
+        <label><input type="radio" name="view" value="right"><span>Right <kbd>2</kbd></span></label>
+      </fieldset>
+      <button type="button" id="flip" class="quiet" aria-keyshortcuts="f">Flip <kbd>F</kbd></button>
+      <p id="scale" class="scale"></p>
+      <fieldset class="switch" id="device-switch">
+        <legend class="sr-only">Screen size</legend>
+        <label><input type="radio" name="device" value="desktop" checked><span>Desktop <kbd>D</kbd></span></label>
+        <label><input type="radio" name="device" value="tablet"><span>Tablet <kbd>T</kbd></span></label>
+        <label><input type="radio" name="device" value="phone"><span>Phone <kbd>P</kbd></span></label>
+      </fieldset>
+    </div>
+
+    <div id="sides" class="sides" data-view="both">
+      <section class="side" data-position="left" aria-label="Left site"></section>
+      <section class="side" data-position="right" aria-label="Right site"></section>
+    </div>
+
+    <section id="ballot" class="ballot" aria-labelledby="question">
+      <h2 id="question">Which site is better?</h2>
+      <div class="choices">
+        <button type="button" data-choice="left">Left is better</button>
+        <button type="button" data-choice="tie">It’s a tie</button>
+        <button type="button" data-choice="right">Right is better</button>
+      </div>
+      <button type="button" id="reveal" class="quiet">Reveal without voting</button>
+    </section>
+    <p id="problem" class="problem" role="alert"></p>
+
+    <section id="results" class="results" aria-labelledby="verdict" hidden>
+      <h2 id="verdict" tabindex="-1"></h2>
+      <p id="caution" class="caution" hidden></p>
+      <table>
+        <caption class="sr-only">How each side was built</caption>
+        <thead><tr><th scope="col">Left</th><td></td><th scope="col">Right</th></tr></thead>
+        <tbody id="facts"></tbody>
+      </table>
+    </section>
+  </main>
+
+  <dialog id="runs" aria-labelledby="runs-title">
+    <div class="runs-head">
+      <h2 id="runs-title">Past runs</h2>
+      <button type="button" id="close-runs" class="quiet">Close</button>
+    </div>
+    <ul id="runs-list"></ul>
+  </dialog>
+  <noscript>tastetest needs JavaScript to compare sites.</noscript>
+</body>
+</html>
